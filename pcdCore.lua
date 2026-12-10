@@ -20,19 +20,48 @@ function GetCooldownLeftOnItem(start, duration)
 end
 
 function GetSecondsLeftOnItemCd(itemID)
-    local startTime, duration, _ = C_Container.GetItemCooldown(itemID)
+    local startTime, duration
+    -- C_Container exposes per-bag-slot cooldown queries, not item-ID queries.
+    -- Use the arbitrary-item API here (6948 for the development tracker).
+    if C_Item and C_Item.GetItemCooldown then
+        startTime, duration = C_Item.GetItemCooldown(itemID)
+    elseif GetItemCooldown then
+        -- Legacy clients expose the same item-ID lookup as a global.
+        startTime, duration = GetItemCooldown(itemID)
+    else
+        return nil
+    end
     if (startTime == nil or duration == nil) then return nil end
     local secondsLeft = GetCooldownLeftOnItem(startTime, duration)
     return secondsLeft
 end
 
-function GetCooldownTimestamp(spellId)
-    if spellId == saltShakerItemId then 
-        local x = GetSecondsLeftOnItemCd(saltShakerItemId)
-        if not x or x < 0 then return nil end
-        return GetSecondsLeftOnItemCd(saltShakerItemId) + GetServerTime()
+local function GetSpellCooldownInfo(spellId)
+    if GetSpellCooldown then
+        return GetSpellCooldown(spellId)
     end
-    local start, duration, enabled, x = GetSpellCooldown(spellId)
+
+    if C_Spell and C_Spell.GetSpellCooldown then
+        local info = C_Spell.GetSpellCooldown(spellId)
+        if info then
+            return info.startTime, info.duration, info.isEnabled
+        end
+    end
+end
+
+local function UsesDirectItemCooldown(spellId)
+    return spellId == saltShakerItemId
+        or (ShouldTrackDevHearthstone() and spellId == hearthstoneItemId)
+end
+
+function GetCooldownTimestamp(spellId)
+    if UsesDirectItemCooldown(spellId) then
+        local x = GetSecondsLeftOnItemCd(spellId)
+        if not x or x < 0 then return nil end
+        return x + GetServerTime()
+    end
+    local start, duration = GetSpellCooldownInfo(spellId)
+    if start == nil or duration == nil then return nil end
     local leftOnSpell = GetCooldownLeftOnItem(start, duration)
     local doneAt = leftOnSpell + GetServerTime()
     
@@ -42,16 +71,26 @@ end
 function HasCurrentCooldown(spellId)
     -- /script print(GetItemInfo(29376))
     -- if item is not null, call item cd function
-    if spellId == saltShakerItemId then 
-        return GetSecondsLeftOnItemCd(spellId) > 0
+    if UsesDirectItemCooldown(spellId) then
+        local secondsLeft = GetSecondsLeftOnItemCd(spellId)
+        return secondsLeft ~= nil and secondsLeft > 0
     end
 
     -- else call spell cd function
-    return select(1, GetSpellCooldown(spellId)) > 0
+    local start = GetSpellCooldownInfo(spellId)
+    return start ~= nil and start > 0
 end
 
 function GetCharAndRealm()
-    return UnitName("Player") .. ":" .. GetRealmName()
+    local name, realm
+    if UnitFullName then
+        name, realm = UnitFullName("player")
+    end
+    if not name and UnitName then
+        name = UnitName("player")
+    end
+    realm = realm or GetRealmName()
+    return name .. ":" .. realm
 end
 
 function SetCooldownForSpellId(spellId)

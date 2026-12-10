@@ -23,10 +23,21 @@ function LoadPcdSettings()
 end
 
 local profCdTrackerFrame = CreateFrame("Frame")
-profCdTrackerFrame:RegisterEvent("TRADE_SKILL_SHOW")
-profCdTrackerFrame:RegisterEvent("TRADE_SKILL_UPDATE")
-profCdTrackerFrame:RegisterEvent("TRADE_SKILL_CLOSE")
-profCdTrackerFrame:RegisterEvent("ADDON_LOADED")
+local function RegisterEventIfAvailable(frame, eventName)
+    -- Some client flavors do not expose every event. RegisterEvent throws for
+    -- unknown events, which would otherwise stop this file from loading.
+    return pcall(frame.RegisterEvent, frame, eventName)
+end
+
+RegisterEventIfAvailable(profCdTrackerFrame, "TRADE_SKILL_SHOW")
+RegisterEventIfAvailable(profCdTrackerFrame, "TRADE_SKILL_UPDATE")
+RegisterEventIfAvailable(profCdTrackerFrame, "TRADE_SKILL_LIST_UPDATE")
+RegisterEventIfAvailable(profCdTrackerFrame, "TRADE_SKILL_CLOSE")
+RegisterEventIfAvailable(profCdTrackerFrame, "ADDON_LOADED")
+if ShouldTrackDevHearthstone() then
+    RegisterEventIfAvailable(profCdTrackerFrame, "SPELL_UPDATE_COOLDOWN")
+    RegisterEventIfAvailable(profCdTrackerFrame, "BAG_UPDATE_COOLDOWN")
+end
 
 local mmapData = nil
 function UpdateColorOfIconAndLDBString()
@@ -47,7 +58,7 @@ function UpdateColorOfIconAndLDBString()
 end
 
 profCdTrackerFrame:SetScript("OnEvent", function(self, event, arg1, ...)
-    if (event == "TRADE_SKILL_SHOW" or event == "TRADE_SKILL_UPDATE" or event == "TRADE_SKILL_CLOSE") then
+    if (event == "TRADE_SKILL_SHOW" or event == "TRADE_SKILL_UPDATE" or event == "TRADE_SKILL_LIST_UPDATE" or event == "TRADE_SKILL_CLOSE" or event == "SPELL_UPDATE_COOLDOWN" or event == "BAG_UPDATE_COOLDOWN") then
         UpdateAndRepaintIfOpen()
     elseif not pcdIsLoaded and ((event == "ADDON_LOADED" and arg1 == "ProfessionCooldown") or event == "PLAYER_LOGIN") then
         pcdIsLoaded = true
@@ -172,8 +183,8 @@ function UpdateCds()
 end
 
 local lootMsgFrame = CreateFrame("Frame")
-lootMsgFrame:RegisterEvent("CHAT_MSG_LOOT")
-lootMsgFrame:RegisterEvent("CHAT_MSG_SYSTEM")
+RegisterEventIfAvailable(lootMsgFrame, "CHAT_MSG_LOOT")
+RegisterEventIfAvailable(lootMsgFrame, "CHAT_MSG_SYSTEM")
 lootMsgFrame:SetScript("OnEvent", function(self, event, arg1, arg2)
     if event == "CHAT_MSG_LOOT" then
         local createMessage = PCDL[userLocale][pcdLootCreated]
@@ -357,6 +368,14 @@ function GetCooldownsFromSpellIds()
             end
         end
     end
+
+    if ShouldTrackDevHearthstone() then
+        local professions = PcdDb[charName]["professions"]
+        if not professions["hearthstone"] then
+            professions["hearthstone"] = { cooldowns = {} }
+        end
+        SetCooldownForSpell("hearthstone", "hearthstone", hearthstoneItemId)
+    end
 end
 
 function GetLargestCd(idList)
@@ -406,7 +425,7 @@ function SetCooldownTo(spellId, professionName, timestamp)
     if not PcdDb[charName]["professions"][professionName]["cooldowns"] or not type(PcdDb[charName]["professions"][professionName]["cooldowns"]) == "table" then
         PcdDb[charName]["professions"][professionName]["cooldowns"] = {}
     end
-    if (IsCataOrLater()) then
+    if IsCataOrLater() and spellId ~= hearthstoneItemId then
         -- since cata cds always reset at server reset, round down to nearest server reset
         local timeDiff = timestamp - GetServerTime()
         local dayDiffFloored = math.floor(timeDiff / 86400)
@@ -424,44 +443,56 @@ end
 function UpdateCharacterProfessionDb()
     local charName = GetCharAndRealm()
     local profs = {}
-    local primaryCount = 0
-    local i = 1
-    local j = 0
-    local section = 0
     local localizedSkillNames = PCDL[userLocale]
-    for i = 1, GetNumSkillLines() do
-        local skillName, isHeader, _, skillRank, _, _, skillMaxRank = GetSkillLineInfo(i)
-        if (isHeader and skillName == TRADE_SKILLS) then
-            section = 2;
+
+    local function AddProfession(skillName, skillRank)
+        if not skillName then return end
+        local professionName = localizedSkillNames[skillName:lower()]
+        if not professionName then return end
+
+        for _, profession in ipairs(profs) do
+            if profession.profName == professionName then
+                if skillRank and (not profession.skillLevel or skillRank > profession.skillLevel) then
+                    profession.skillLevel = skillRank
+                end
+                return
+            end
         end
-        if skillName then 
-            skillName = skillName:lower()
-            if (not isHeader and section == 2) then
-                logIfLevel (1, "found " .. skillName .. " with primary count " .. primaryCount)
-                if (localizedSkillNames[skillName]) then
-                    logIfLevel(1, "localized skill name: " .. localizedSkillNames[skillName] .. " for user locale " .. userLocale)
-                end
-                if (primaryCount < 3 and skillName) and localizedSkillNames[skillName] ~= nil and #profs <= 2 then
-                    logIfLevel(2, "added " .. skillName .. " to PCD database.")
-                    primaryCount = primaryCount + 1;
-                    local pcdSkillData = {
-                        profName = localizedSkillNames[skillName]
-                    }
-                    pcdSkillData.skillLevel = skillRank
-                    table.insert(profs, pcdSkillData)
-                end
+
+        if #profs >= 2 then return end
+        table.insert(profs, { profName = professionName, skillLevel = skillRank })
+        logIfLevel(2, "added " .. skillName .. " to PCD database.")
+    end
+
+    if GetNumSkillLines and GetSkillLineInfo then
+        local inTradeSkills = false
+        for i = 1, GetNumSkillLines() do
+            local skillName, isHeader, _, skillRank = GetSkillLineInfo(i)
+            if isHeader and skillName == TRADE_SKILLS then
+                inTradeSkills = true
+            elseif skillName and not isHeader and inTradeSkills then
+                AddProfession(skillName, skillRank)
+            end
+        end
+    elseif C_TradeSkillUI and C_TradeSkillUI.GetAllProfessionTradeSkillLines and C_TradeSkillUI.GetProfessionInfoBySkillLineID then
+        -- WoW Forever uses the modern C_TradeSkillUI profession API instead
+        -- of the legacy skill-line list.
+        local skillLineIDs = C_TradeSkillUI.GetAllProfessionTradeSkillLines()
+        for _, skillLineID in ipairs(skillLineIDs) do
+            local info = C_TradeSkillUI.GetProfessionInfoBySkillLineID(skillLineID)
+            if info and info.isPrimaryProfession then
+                AddProfession(info.parentProfessionName or info.professionName, info.skillLevel)
             end
         end
     end
-    for j = 0, 2 do
-        if (profs[j]) then
-            if not PcdDb[charName]["professions"][profs[j].profName] then
-                PcdDb[charName]["professions"][profs[j].profName] = {}
-                logIfLevel(2, "added/cleared " .. profs[j].profName)
-            end
-            PcdDb[charName]["professions"][profs[j].profName]["skill"] = profs[j].skillLevel
-            logIfLevel (2, "Updated prof for  " .. charName .. ": " .. profs[j].profName .. ", " .. profs[j].skillLevel)
+
+    for _, profession in ipairs(profs) do
+        if not PcdDb[charName]["professions"][profession.profName] then
+            PcdDb[charName]["professions"][profession.profName] = {}
+            logIfLevel(2, "added/cleared " .. profession.profName)
         end
+        PcdDb[charName]["professions"][profession.profName]["skill"] = profession.skillLevel
+        logIfLevel(2, "Updated prof for " .. charName .. ": " .. profession.profName .. ", " .. profession.skillLevel)
     end
 end
 
@@ -488,7 +519,7 @@ function InitDbTable()
         PcdDb[charName] = {}
         logIfLevel (1, "created PcdDb[char]")
     end
-    if not PcdDb[charName]["class"] then
+    if not PcdDb[charName]["class"] and UnitClass then
         PcdDb[charName]["class"] = select(3, UnitClass("Player"))
     end
     for dbCharName, charOptions in pairs(PcdDb) do
@@ -692,6 +723,7 @@ function CreatePcdOptionsFrame()
         pcdOptionsFrame.close = CreateFrame("Button", "$parentClose", pcdOptionsFrame, "UIPanelCloseButton")
     end
     pcdOptionsFrame.close:SetSize(24, 24)
+    pcdOptionsFrame.close:ClearAllPoints()
     pcdOptionsFrame.close:SetPoint("TOPRIGHT")
     pcdOptionsFrame.close:SetScript("OnClick", function(self) self:GetParent():Hide(); end)
 
@@ -731,16 +763,19 @@ function CreatePcdOptionsFrame()
     end
 
     pcdOptionsFrame.CloseOnEscapeText:SetFontObject("GameFontHighlight")
+    pcdOptionsFrame.CloseOnEscapeText:ClearAllPoints()
     pcdOptionsFrame.CloseOnEscapeText:SetPoint("TOPLEFT", 40, -40)
     pcdOptionsFrame.CloseOnEscapeText:SetText("Close on escape (disable requires reload)")
     pcdOptionsFrame.CloseOnEscapeText:SetFont("Fonts\\FRIZQT__.ttf", 11, "OUTLINE")
 
     pcdOptionsFrame.ShowMinimapButtonText:SetFontObject("GameFontHighlight")
+    pcdOptionsFrame.ShowMinimapButtonText:ClearAllPoints()
     pcdOptionsFrame.ShowMinimapButtonText:SetPoint("TOPLEFT", 40, -60)
     pcdOptionsFrame.ShowMinimapButtonText:SetText("Show mini map button")
     pcdOptionsFrame.ShowMinimapButtonText:SetFont("Fonts\\FRIZQT__.ttf", 11, "OUTLINE")
     
     pcdOptionsFrame.ShowOnLoginText:SetFontObject("GameFontHighlight")
+    pcdOptionsFrame.ShowOnLoginText:ClearAllPoints()
     pcdOptionsFrame.ShowOnLoginText:SetPoint("TOPLEFT", 40, -80)
     pcdOptionsFrame.ShowOnLoginText:SetText("Show on login")
     pcdOptionsFrame.ShowOnLoginText:SetFont("Fonts\\FRIZQT__.ttf", 11, "OUTLINE")
@@ -763,6 +798,7 @@ function CreatePcdOptionsFrame()
         pcdOptionsFrame.ShowOnLogin:SetChecked(nil)
     end
 
+    pcdOptionsFrame.CloseOnEscape:ClearAllPoints()
     pcdOptionsFrame.CloseOnEscape:SetPoint("TOPLEFT", 350, -34)
     pcdOptionsFrame.CloseOnEscape:SetScript("OnClick", 
         function()
@@ -779,6 +815,7 @@ function CreatePcdOptionsFrame()
             end
         end)
 
+    pcdOptionsFrame.ShowMinimapButton:ClearAllPoints()
     pcdOptionsFrame.ShowMinimapButton:SetPoint("TOPLEFT", 350, -54)
     pcdOptionsFrame.ShowMinimapButton:SetScript("OnClick",
         function()
@@ -794,6 +831,7 @@ function CreatePcdOptionsFrame()
             end
         end)
 
+    pcdOptionsFrame.ShowOnLogin:ClearAllPoints()
     pcdOptionsFrame.ShowOnLogin:SetPoint("TOPLEFT", 350, -74)
     pcdOptionsFrame.ShowOnLogin:SetScript("OnClick", 
         function()
@@ -819,9 +857,11 @@ function CreatePcdOptionsFrame()
     RegisterFrameForDrag(pcdOptionsFrame, false, "options")
     AddBorderToFrame(pcdOptionsFrame)
 
-    pcdOptionsFrame:Show()
-    pcdOptionsFrame:SetPoint("CENTER", UIParent, "CENTER")
     pcdOptionsFrame:SetSize(400, 110)
+    pcdOptionsFrame:ClearAllPoints()
+    -- Use the parent-relative anchor to avoid mixing anchor families.
+    pcdOptionsFrame:SetPoint("CENTER")
+    pcdOptionsFrame:Show()
 end
 
 function SetSavedPositionOrCenter(frame, frameName)
@@ -928,7 +968,7 @@ function CreatePcdFiltersFrame()
     RegisterFrameForDrag(pcdFiltersFrame, false, "filters")
     AddBorderToFrame(pcdFiltersFrame)
     pcdFiltersFrame:Show()
-    pcdFiltersFrame:SetPoint("CENTER", UIParent, "CENTER")
+    pcdFiltersFrame:SetPoint("CENTER")
     pcdFiltersFrame:SetSize(widthMod + 50, 45 + heightMod * 30)
 end
 
@@ -992,9 +1032,13 @@ end
 
 function AddIconToFiltersFrame(index, itemId, spellId)
     local posX = GetFilterIndexPosX(index)
-    if itemId == nil then itemId = "null" end
-    logIfLevel(1, "getting icon for index " .. index .. " item id " .. itemId)
-    local myIcon = GetItemIcon(itemId)
+    logIfLevel(1, "getting icon for index " .. index .. " item id " .. tostring(itemId))
+    local myIcon
+    if itemId and C_Item and C_Item.GetItemIconByID then
+        myIcon = C_Item.GetItemIconByID(itemId)
+    elseif itemId and GetItemIcon then
+        myIcon = GetItemIcon(itemId)
+    end
 
     return AddIconToFrame(pcdFiltersFrame, "TOPLEFT", posX, -50, 28, 28, myIcon, spellId)
 end
@@ -1032,19 +1076,20 @@ function AddIconToFrame(frame, pos, posX, posY, width, height, icon, spellId, ic
     -- local iconFrame = frame:CreateTexture(icon, "BORDER")
     -- add in spell id
     -- todo: reuse frames.
-    if not iconFrame then iconFrame =  CreateFrame("Frame", "BorderFrame" .. icon, frame) end
+    if not iconFrame then iconFrame = CreateFrame("Frame", nil, frame) end
+    if not icon then icon = "Interface\\Icons\\INV_Misc_QuestionMark" end
     
     createBorderFromSpellId(iconFrame, spellId, nil, 33)
     -- BorderFrameIconLolBg:SetGradient("VERTICAL", CreateColor(0, 0, 0, 0), CreateColor(1, 1, 1, 0))
     iconFrame:SetWidth(width)
     iconFrame:SetHeight(height)
+    iconFrame:ClearAllPoints()
     iconFrame:SetPoint(pos, posX, posY)
     if not iconFrame.texture then
-        iconFrame.texture = iconFrame:CreateTexture(icon)
+        iconFrame.texture = iconFrame:CreateTexture(nil, "ARTWORK")
     end
-    iconFrame.texture:SetWidth(width)
-    iconFrame.texture:SetHeight(height)
-    iconFrame.texture:SetPoint(pos, 0, 0)
+    iconFrame.texture:ClearAllPoints()
+    iconFrame.texture:SetAllPoints(iconFrame)
     iconFrame.texture:SetTexture(icon)
     iconFrame.texture.tooltip = GetCdNameFromSpellId(spellId)
     -- iconFrame:SetTexture(iconTexture)

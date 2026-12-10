@@ -65,6 +65,9 @@ allTransmuteIds = {
 moonclothId = 18560
 moonclothItemId = 14342
 saltShakerItemId = 15846
+hearthstoneItemId = 6948
+-- Development-only tracker. Set to false and reload the UI to disable it.
+PCD_DEV_TRACK_HEARTHSTONE = false
 transmuteId = 17562 -- just some transmute id from classic, that shares the cooldown
 transmuteItemId = 12360 -- arcanite OG item id
 -- tbc 
@@ -106,7 +109,7 @@ spellweaveId = 56003
 spellweaveItemId = 41595
 
 moonshroudId = 56001
-moonshoudItemId = 41594
+moonshroudItemId = 41594
 
 ebonweaveId = 56002
 ebonweaveItemId = 41593
@@ -258,6 +261,7 @@ function GetItemIconFromSpellId(spellId)
     elseif spellId == scrollOfWisdomId then return scrollOfWisdomItemId
     
     elseif spellId == jardsPeculiarEnergySourceId then return jardsPeculiarEnergySourceItemId
+    elseif spellId == hearthstoneItemId then return hearthstoneItemId
 
     else logIfLevel(2, "GetItemIconFromSpellId - not found " .. spellId) end
 end
@@ -371,6 +375,8 @@ function GetProfessionNameForSpellId(spellId)
         return "engineering"
     elseif ListContains(spellId, allBlacksmithingIds) then
         return "blacksmithing"
+    elseif spellId == hearthstoneItemId then
+        return "hearthstone"
     else logIfLevel (2, "GetProfessionNameForSpellId - not found" .. spellId)
     end
 end
@@ -386,6 +392,7 @@ function GetProfessionSortKey(spellId)
     elseif (professionName == "leatherworking") then return 7
     elseif (professionName == "engineering") then return 8
     elseif (professionName == "blacksmithing") then return 9
+    elseif (professionName == "hearthstone") then return 10
     else logIfLevel (2, "GetProfessionSortKey - not found " .. professionName)
     end
 end
@@ -397,27 +404,48 @@ function sortProfession(lhs, rhs)
 end
 
 function GetCdNameFromSpellId(spellId)
-    if spellId == saltShakerItemId then return GetItemInfo(saltShakerItemId) end
-    local name = GetSpellInfo(spellId)
+    if spellId == saltShakerItemId or spellId == hearthstoneItemId then
+        if GetItemInfo then return GetItemInfo(spellId) end
+        if C_Item and C_Item.GetItemNameByID then return C_Item.GetItemNameByID(spellId) end
+    end
+    local name
+    if GetSpellInfo then
+        name = GetSpellInfo(spellId)
+    elseif C_Spell and C_Spell.GetSpellName then
+        name = C_Spell.GetSpellName(spellId)
+    elseif C_Spell and C_Spell.GetSpellInfo then
+        local info = C_Spell.GetSpellInfo(spellId)
+        name = info and info.name
+    end
+    if not name then return "global" end
 
     -- if the spell is a transmute, the first part of the spell name is description enough
     if ListContains(spellId, allTransmuteIds) then 
         local xmute = string.match(name, "([^:]+)")
         return xmute
     end
-    if not name then return "global" end
     return name
 end
 
+-- Forever (Camelot) uses project ID 18, which is a game-flavor ID, not an
+-- expansion level. Keep it out of the ordered Classic expansion checks below.
+function IsForever()
+    return WOW_PROJECT_ID == (WOW_PROJECT_CAMELOT or 18)
+end
+
+function ShouldTrackDevHearthstone()
+    return PCD_DEV_TRACK_HEARTHSTONE and IsForever()
+end
+
 function IsVersion(x) return x == WOW_PROJECT_ID end
-function IsTbcOrLater() return WOW_PROJECT_ID >= 5 end
-function IsWrathOrLater() return WOW_PROJECT_ID >= 11 end
-function IsCataOrLater() return WOW_PROJECT_ID >= 14 end
-function IsMopOrLater() return WOW_PROJECT_ID >= 19 end
+function IsTbcOrLater() return not IsForever() and WOW_PROJECT_ID >= 5 end
+function IsWrathOrLater() return not IsForever() and WOW_PROJECT_ID >= 11 end
+function IsCataOrLater() return not IsForever() and WOW_PROJECT_ID >= 14 end
+function IsMopOrLater() return not IsForever() and WOW_PROJECT_ID >= 19 end
 
 local vanillaNamesToConsider = {
-    [saltShakerItemId] = IsVersion(WOW_PROJECT_CLASSIC),
-    [moonclothId] = IsVersion(WOW_PROJECT_CLASSIC),
+    [saltShakerItemId] = IsVersion(WOW_PROJECT_CLASSIC) or IsForever(),
+    [moonclothId] = IsVersion(WOW_PROJECT_CLASSIC) or IsForever(),
     [transmuteId] = true
 }
 
@@ -491,6 +519,9 @@ function GetCdNamesToConsider()
     end
     if IsMopOrLater() then
         for n,v in pairs(mopCdNamesToConsider) do addIfTrue(n, v) end
+    end
+    if ShouldTrackDevHearthstone() then
+        concatTable[hearthstoneItemId] = true
     end
     return concatTable
 end
