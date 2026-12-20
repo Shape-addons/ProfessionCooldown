@@ -405,8 +405,16 @@ end
 
 function GetCdNameFromSpellId(spellId)
     if spellId == saltShakerItemId or spellId == hearthstoneItemId then
-        if GetItemInfo then return GetItemInfo(spellId) end
-        if C_Item and C_Item.GetItemNameByID then return C_Item.GetItemNameByID(spellId) end
+        local itemName
+        if GetItemInfo then
+            itemName = GetItemInfo(spellId)
+        end
+        if not itemName and C_Item and C_Item.GetItemNameByID then
+            itemName = C_Item.GetItemNameByID(spellId)
+        end
+        if itemName then return itemName end
+        if spellId == saltShakerItemId then return "Salt Shaker" end
+        if spellId == hearthstoneItemId then return "Hearthstone" end
     end
     local name
     if GetSpellInfo then

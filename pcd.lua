@@ -1,5 +1,5 @@
 -- PCD start
-local pcdVersion = 119
+local pcdVersion = 138
 pcdShowMinimapButton = nil
 pcdShowOnLogin = nil
 local pcdIsLoaded = nil
@@ -33,10 +33,10 @@ RegisterEventIfAvailable(profCdTrackerFrame, "TRADE_SKILL_SHOW")
 RegisterEventIfAvailable(profCdTrackerFrame, "TRADE_SKILL_UPDATE")
 RegisterEventIfAvailable(profCdTrackerFrame, "TRADE_SKILL_LIST_UPDATE")
 RegisterEventIfAvailable(profCdTrackerFrame, "TRADE_SKILL_CLOSE")
+RegisterEventIfAvailable(profCdTrackerFrame, "BAG_UPDATE_COOLDOWN")
 RegisterEventIfAvailable(profCdTrackerFrame, "ADDON_LOADED")
-if ShouldTrackDevHearthstone() then
+if IsForever() then
     RegisterEventIfAvailable(profCdTrackerFrame, "SPELL_UPDATE_COOLDOWN")
-    RegisterEventIfAvailable(profCdTrackerFrame, "BAG_UPDATE_COOLDOWN")
 end
 
 local mmapData = nil
@@ -59,7 +59,9 @@ end
 
 profCdTrackerFrame:SetScript("OnEvent", function(self, event, arg1, ...)
     if (event == "TRADE_SKILL_SHOW" or event == "TRADE_SKILL_UPDATE" or event == "TRADE_SKILL_LIST_UPDATE" or event == "TRADE_SKILL_CLOSE" or event == "SPELL_UPDATE_COOLDOWN" or event == "BAG_UPDATE_COOLDOWN") then
-        UpdateAndRepaintIfOpen()
+        if pcdIsLoaded then
+            UpdateAndRepaintIfOpen()
+        end
     elseif not pcdIsLoaded and ((event == "ADDON_LOADED" and arg1 == "ProfessionCooldown") or event == "PLAYER_LOGIN") then
         pcdIsLoaded = true
         InitDbTable()
@@ -480,8 +482,9 @@ function UpdateCharacterProfessionDb()
         local skillLineIDs = C_TradeSkillUI.GetAllProfessionTradeSkillLines()
         for _, skillLineID in ipairs(skillLineIDs) do
             local info = C_TradeSkillUI.GetProfessionInfoBySkillLineID(skillLineID)
-            if info and info.isPrimaryProfession then
-                AddProfession(info.parentProfessionName or info.professionName, info.skillLevel)
+            if info and info.isPrimaryProfession and ((info.maxSkillLevel and info.maxSkillLevel > 0) or (info.skillLevel and info.skillLevel > 0)) then
+                local skillName = (info.parentProfessionName and info.parentProfessionName ~= "") and info.parentProfessionName or info.professionName
+                AddProfession(skillName, info.skillLevel)
             end
         end
     end
@@ -672,6 +675,10 @@ function AddTextWithCDToFrame(theFrame, charAndRealm, cdText, rightText, positio
 
     nameFont:Show()
     cdFont:Show()
+
+    local nameWidth = nameFont:GetStringWidth() or 0
+    local cdWidth = cdFont:GetStringWidth() or 0
+    return math.ceil(nameWidth + cdWidth + 35)
 end
 
 function GetAllNamesAndCdsOnAccount(excludeNotShown)
@@ -902,6 +909,7 @@ function CreatePCDFrame()
     
     ClearFontStrings(pcdFrame)
     local printedItemCount = 0
+    local maxWidth = 250
     for i = 1, #sortedProfData do
         if sortedProfData[i] then
             local line = sortedProfData[i]
@@ -911,7 +919,10 @@ function CreatePCDFrame()
             local spellName = GetCdNameFromSpellId(spellId)
             if ShouldShowProf(charAndRealm, spellId) then
                 local cooldownText = GetCooldownText(line[3])
-                AddTextWithCDToFrame(pcdFrame, charAndRealm, spellName, "" .. cooldownText.text, printedItemCount + 1, cooldownText.color)
+                local rowWidth = AddTextWithCDToFrame(pcdFrame, charAndRealm, spellName, "" .. cooldownText.text, printedItemCount + 1, cooldownText.color)
+                if rowWidth and rowWidth > maxWidth then
+                    maxWidth = rowWidth
+                end
                 printedItemCount = printedItemCount + 1
             else 
                 logIfLevel(1, "skipped " .. charName .. " - " .. spellName)
@@ -919,12 +930,14 @@ function CreatePCDFrame()
         end
     end
     local frameHeight = 50 + 17 * printedItemCount
-    pcdFrame:SetSize(250,frameHeight)
+    pcdFrame:SetSize(maxWidth, frameHeight)
     AddBorderToFrame(pcdFrame)
     pcdFrame:Show()
     logIfLevel (1, "PCD frame created")
 end
 
+
+local pcdFiltersNameOffset = 0
 
 pcdFiltersFrame = CreateFrame("Frame", "PCDFiltersFrame", UIParent)
 pcdFiltersFrame:Hide()
@@ -952,11 +965,26 @@ function CreatePcdFiltersFrame()
         pcdFiltersFrame.Header = {}
     end
 
-    AddFiltersHeader(pcdFiltersFrame)
-
     if not pcdFiltersFrame.CharIndices then
         pcdFiltersFrame.CharIndices = {}
     end
+
+    pcdFiltersNameOffset = 0
+    CreateNameTextForFilter(1, pcdFiltersFrame, "global")
+    local maxNameWidth = pcdFiltersFrame.CharNames[1]:GetStringWidth() or 0
+    local chars = GetAllChars(false)
+    local nameIndex = 2
+    for charName in pairs(chars) do
+        CreateNameTextForFilter(nameIndex, pcdFiltersFrame, charName)
+        local width = pcdFiltersFrame.CharNames[nameIndex]:GetStringWidth() or 0
+        if width > maxNameWidth then
+            maxNameWidth = width
+        end
+        nameIndex = nameIndex + 1
+    end
+    pcdFiltersNameOffset = math.max(0, math.ceil(maxNameWidth - 85))
+
+    AddFiltersHeader(pcdFiltersFrame)
     CreateGlobalCheckButtonForCds()
     local heightMod = addPcdFilterData()
     local widthMod = GetFilterIndexPosX(NumberOfActivePcdCds + 1)
@@ -1010,13 +1038,21 @@ function addHeader(index, frame)
     local itemId = GetItemIconFromSpellId(spellId)
     if not frame.Header[index] then
         frame.Header[index] = AddIconToFiltersFrame(index, itemId, spellId)
+    else
+        frame.Header[index]:ClearAllPoints()
+        frame.Header[index]:SetPoint("TOPLEFT", GetFilterIndexPosX(index), -50)
     end
 end
 
 function AddFiltersHeader(frame)
-    local filterIndex = 1
-    -- TODO: FIX!
-    frame.Header[GetFilterIndexFromSpellId("global")] = AddTextToFrame(frame, "Global", "TOPLEFT", 110, -60);
+    local globalIndex = GetFilterIndexFromSpellId("global")
+    local globalX = GetFilterIndexPosX(globalIndex)
+    if not frame.Header[globalIndex] then
+        frame.Header[globalIndex] = AddTextToFrame(frame, "Global", "TOPLEFT", globalX, -60)
+    else
+        frame.Header[globalIndex]:ClearAllPoints()
+        frame.Header[globalIndex]:SetPoint("TOPLEFT", globalX, -60)
+    end
     local numItems = NumberOfActivePcdCds + 1
     for i = 1, numItems do
         addHeader(i, frame)
@@ -1024,10 +1060,10 @@ function AddFiltersHeader(frame)
 end
 
 function GetFilterIndexPosX(index)
-    if index == 1 then return 110 end
-    if index == 2 then return 170 end
+    if index == 1 then return 110 + pcdFiltersNameOffset end
+    if index == 2 then return 170 + pcdFiltersNameOffset end
     -- prev max: 310
-    return (index - 2) * 35 + 170
+    return (index - 2) * 35 + 170 + pcdFiltersNameOffset
 end
 
 function AddIconToFiltersFrame(index, itemId, spellId)
@@ -1252,7 +1288,8 @@ function CreateCheckButton(index, frame, spellIndex)
     if not frame.CheckButtons[index][spellIndex] then
         frame.CheckButtons[index][spellIndex] = CreateFrame("CheckButton", "Filter_CheckButton_" .. index .. "_" .. spellIndex, pcdFiltersFrame, "UICheckButtonTemplate")
     end
-    frame.CheckButtons[index][spellIndex]:SetPoint("TOPLEFT", 100 + spellIndex * 35, (index - 1) * -20 - 80)
+    frame.CheckButtons[index][spellIndex]:ClearAllPoints()
+    frame.CheckButtons[index][spellIndex]:SetPoint("TOPLEFT", 100 + pcdFiltersNameOffset + spellIndex * 35, (index - 1) * -20 - 80)
     frame.CheckButtons[index][spellIndex]:SetSize(30, 30)
 end
 
@@ -1533,13 +1570,40 @@ function Capitalize(str)
 end
 
 function ResetCharacter(message)
-    local charNameToReset = Capitalize(GetTextAfter(message, "reset "))
-    if PcdDb and PcdDb[charNameToReset] then
-        PcdDb[charNameToReset] = {}
-        print ("PCD: Data for '" .. charNameToReset .. "' has been reset.")
+    local rawInput = GetTextAfter(message, "reset ")
+    local target = rawInput and rawInput:match("^%s*(.-)%s*$")
+    if not target or target == "" then
+        print("PCD: Please specify a character name to reset.")
         return
     end
-    print ("Could not find data for '" .. charNameToReset .. "'.")
+
+    if PcdDb then
+        local targetLower = target:lower()
+        local currentRealm = GetRealmOrRulesetName and GetRealmOrRulesetName() or (GetRealmName and GetRealmName() or "")
+        local currentRealmKey = (target .. ":" .. currentRealm):lower()
+        local matchedKey = nil
+
+        for key in pairs(PcdDb) do
+            if key ~= "settings" then
+                local keyLower = key:lower()
+                if keyLower == targetLower or keyLower == currentRealmKey then
+                    matchedKey = key
+                    break
+                end
+                local nameOnly = GetTextBefore(key, ":")
+                if nameOnly and nameOnly:lower() == targetLower and not matchedKey then
+                    matchedKey = key
+                end
+            end
+        end
+
+        if matchedKey then
+            PcdDb[matchedKey] = {}
+            print("PCD: Data for '" .. matchedKey .. "' has been reset.")
+            return
+        end
+    end
+    print("Could not find data for '" .. target .. "'.")
 end
 
 function FreshInit()

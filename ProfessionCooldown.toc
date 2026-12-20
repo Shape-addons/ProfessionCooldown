@@ -1,6 +1,6 @@
 ## Interface: 16001, 160001, 40400, 40402
 ## Title: Profession Cooldown Tracker
-## Version: 1.37
+## Version: 1.38
 ## Notes: Tool to track profession cooldowns across characters on your account.
 ## Author: Shapeshift
 ## DefaultState: enabled
