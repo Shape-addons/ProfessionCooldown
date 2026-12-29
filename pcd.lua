@@ -256,7 +256,7 @@ function GetCooldownsFromSpellIds()
         if PcdDb[charName]["professions"]["tailoring"] then
             logIfLevel(1, "Tailoring found")
             local tailoringSkill = PcdDb[charName]["professions"]["tailoring"]["skill"]
-            if tailoringSkill >= 250 then
+            if tailoringSkill >= 230 then
                 SetCooldownForSpell("mooncloth", "tailoring", moonclothId)
             end
             if tailoringSkill >= 350 then -- tbc only

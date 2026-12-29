@@ -13,6 +13,8 @@ allTransmuteIds = {
     17566, -- Earth to Life
     17187, -- Arcanite (no cd after classic)
     25146, -- Elemental Fire (low cd)
+    -- forever transmutes
+    1317279, --Legionite
 -- }
 -- local allTbcTransmuteIds = {
     28566, -- Primal Air to Fire
