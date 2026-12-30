@@ -1,4 +1,8 @@
 function GetCooldownLeftOnItem(start, duration)
+    if issecretvalue and (issecretvalue(start) or issecretvalue(duration)) then
+        return nil
+    end
+
     -- Before restarting the GetTime() will always be greater than or equal to [start]
     -- After the restart, [start] is technically always bigger because of the 2^32 offset thing
     if start <= GetTime() then
@@ -63,6 +67,7 @@ function GetCooldownTimestamp(spellId)
     local start, duration = GetSpellCooldownInfo(spellId)
     if start == nil or duration == nil then return nil end
     local leftOnSpell = GetCooldownLeftOnItem(start, duration)
+    if leftOnSpell == nil then return nil end
     local doneAt = leftOnSpell + GetServerTime()
     
     return doneAt
