@@ -201,6 +201,7 @@ lootMsgFrame:SetScript("OnEvent", function(self, event, arg1, arg2)
             logIfLevel(2, "Creation message event fired. Update not called with " .. msg)
         end
     elseif event == "CHAT_MSG_SYSTEM" then
+        if issecretvalue and issecretvalue(arg1) then return end
         local learnedMessage = PCDL[userLocale][pcdLearnedRecipe]
         if arg1:find(learnedMessage) ~= nil then
             UpdateAndRepaintIfOpen()
